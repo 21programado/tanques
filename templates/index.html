@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tanques</title>
+<script src="/static/socket.io.min.js"></script>
+<script>window.io || document.write('<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"><\/script>')</script>
+<style>
+  :root { --j1:#2bb8ff; --j2:#ff5d5d; --ok:#3ddc97; --bg:#0a0d14; --panel:#131a26; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100dvh; background:var(--bg); color:#e8edf5; font-family: Bahnschrift, "Segoe UI", system-ui, sans-serif;
+         display:flex; justify-content:center; padding:10px; }
+  #app { width:100%; max-width:980px; display:flex; flex-direction:column; gap:10px; }
+  #sup { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
+  #titulo { font-size:20px; font-weight:700; }
+  canvas { width:100%; aspect-ratio:16/9; background:#1b1340; border-radius:12px; box-shadow:0 0 0 2px #1d2735, 0 14px 40px rgba(0,0,0,.55); touch-action:none; }
+  #estado { text-align:center; font-size:19px; min-height:1.5em; color:var(--ok); }
+  #controles { display:grid; grid-template-columns:1fr 1fr; gap:12px; align-items:end; background:var(--panel); padding:12px; border-radius:14px; }
+  .ctl label { display:block; font-size:15px; color:#9aa7b8; margin-bottom:4px; }
+  .ctl label b { color:#fff; font-size:22px; font-variant-numeric:tabular-nums; }
+  .fila { display:flex; align-items:center; gap:8px; }
+  input[type=range] { flex:1; min-width:0; height:34px; accent-color:var(--color, #3ddc97); }
+  button { font:inherit; font-weight:700; border:0; border-radius:10px; cursor:pointer; background:#1f2a3b; color:#e8edf5; }
+  button:hover:not(:disabled) { background:#2b3a52; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  button.mini { width:42px; height:42px; font-size:22px; touch-action:manipulation; }
+  button.chico { padding:8px 14px; font-size:14px; }
+  #fuego { padding:0 26px; height:64px; font-size:22px; background:#e0342f; color:#fff; touch-action:manipulation; }
+  #fuego:hover:not(:disabled) { background:#f04540; }
+  #extra { display:flex; gap:10px; justify-content:center; flex-wrap:wrap; }
+  #extra button { padding:10px 18px; background:var(--ok); color:#06210f; }
+  [hidden] { display:none !important; }
+  #barra { flex:1; height:14px; background:#0a0f18; border-radius:7px; overflow:hidden; }
+  #comb { display:block; height:100%; width:100%; background:#ffb02e; transition:width .08s; }
+  @media (max-width:640px) { #controles { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="sup">
+    <span id="titulo">Conectando…</span>
+    <span><button class="chico" id="btn-sonido">Sonido: sí</button> <button class="chico" id="btn-salir">Salir</button></span>
+  </div>
+  <canvas id="c" width="1200" height="675"></canvas>
+  <div id="estado"></div>
+  <div id="controles">
+    <div class="ctl"><label>Ángulo <b id="v-ang">45</b>°</label>
+      <div class="fila"><button class="mini" data-k="ang" data-d="-1">−</button><input type="range" id="ang" min="5" max="85" value="45"><button class="mini" data-k="ang" data-d="1">+</button></div></div>
+    <div class="ctl"><label>Potencia <b id="v-pot">60</b></label>
+      <div class="fila"><button class="mini" data-k="pot" data-d="-1">−</button><input type="range" id="pot" min="10" max="100" value="60"><button class="mini" data-k="pot" data-d="1">+</button></div></div>
+    <div class="ctl"><label>Movimiento <small>(teclas A / D)</small></label>
+      <div class="fila"><button class="mini" id="izq" disabled>◀</button><div id="barra"><i id="comb"></i></div><button class="mini" id="der" disabled>▶</button></div></div>
+    <button id="fuego" disabled>¡FUEGO!</button>
+  </div>
+  <div id="extra">
+    <button id="btn-nueva" hidden>Nueva partida</button>
+    <button id="btn-reiniciar" hidden>Rival ausente: reiniciar sala</button>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const W = 800, H = 450, ESC = 1.5, C1 = "#2bb8ff", C2 = "#ff5d5d";
+const cv = $("c"), ctx = cv.getContext("2d", { alpha: false });
+
+// ---------- Identidad: el navegador guarda un "token" para volver a su asiento si se corta la conexión ----------
+let token = "";
+try { token = localStorage.getItem("tanques_token") || ""; } catch (e) {}
+if (!token) {
+  token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+  try { localStorage.setItem("tanques_token", token); } catch (e) {}
+}
+const socket = io({ query: { token } });
+
+let yo = 0, E = null, anim = null, pendiente = null, esperando = false, conectado = false, primera = true;
+let efectos = [], flotantes = [], sacudida = 0, ultimaT = performance.now();
+
+// ---------- Fondo: cielo y terreno se pintan aparte y solo se copian en cada cuadro ----------
+const cielo = document.createElement("canvas"); cielo.width = 1200; cielo.height = 675;
+(function () {
+  const g = cielo.getContext("2d");
+  const d = g.createLinearGradient(0, 0, 0, 675);
+  d.addColorStop(0, "#150f3a"); d.addColorStop(0.55, "#6a2f6b"); d.addColorStop(1, "#ff9a56");
+  g.fillStyle = d; g.fillRect(0, 0, 1200, 675);
+  g.fillStyle = "rgba(255,255,255,.8)";
+  for (let i = 0; i < 45; i++) { g.beginPath(); g.arc((i * 337) % 1200, (i * 151) % 320, i % 3 ? 1 : 1.8, 0, 7); g.fill(); }
+  g.fillStyle = "#ffd89b"; g.beginPath(); g.arc(930, 430, 70, 0, 7); g.fill();
+  g.fillStyle = "rgba(60,25,70,.55)";
+  g.beginPath(); g.moveTo(0, 675);
+  for (let x = 0; x <= 1200; x += 20) g.lineTo(x, 470 + Math.sin(x / 130) * 38 + Math.sin(x / 47) * 12);
+  g.lineTo(1200, 675); g.fill();
+})();
+const suelo = document.createElement("canvas"); suelo.width = 1200; suelo.height = 675;
+function pintarTerreno() {
+  const g = suelo.getContext("2d");
+  g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, 1200, 675); g.setTransform(ESC, 0, 0, ESC, 0, 0);
+  const t = E.terreno, grad = g.createLinearGradient(0, 100, 0, H);
+  grad.addColorStop(0, "#8a5530"); grad.addColorStop(1, "#33200f");
+  g.beginPath(); g.moveTo(0, H);
+  for (let x = 0; x < W; x++) g.lineTo(x, H - t[x]);
+  g.lineTo(W, H); g.closePath(); g.fillStyle = grad; g.fill();
+  g.beginPath();
+  for (let x = 0; x < W; x++) x ? g.lineTo(x, H - t[x]) : g.moveTo(x, H - t[x]);
+  g.lineWidth = 5; g.strokeStyle = "#58c45f"; g.lineJoin = "round"; g.stroke();
+}
+const alt = (x) => E.terreno[Math.max(0, Math.min(W - 1, Math.floor(x)))];
+
+// ---------- Sonido (Web Audio, sin archivos) ----------
+let sonido = true;
+const audio = new (window.AudioContext || window.webkitAudioContext)();
+const despertar = () => { if (audio.state === "suspended") audio.resume(); };
+["click", "keydown", "touchstart"].forEach((ev) => document.addEventListener(ev, despertar));
+function tono(f, dur, tipo = "square", delay = 0, vol = 0.15, hasta = null) {
+  if (!sonido || audio.state !== "running") return;
+  const t = audio.currentTime + delay, o = audio.createOscillator(), g = audio.createGain();
+  o.type = tipo; o.frequency.setValueAtTime(f, t);
+  if (hasta) o.frequency.exponentialRampToValueAtTime(hasta, t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + dur);
+}
+const sFuego = () => { tono(260, 0.2, "sawtooth", 0, 0.18, 55); tono(90, 0.15, "square", 0, 0.1, 40); };
+const sBoom = () => { tono(150, 0.7, "sawtooth", 0, 0.25, 28); tono(95, 0.5, "square", 0, 0.14, 24); };
+const sGolpe = () => tono(520, 0.18, "triangle", 0.05, 0.16, 180);
+$("btn-sonido").onclick = () => { despertar(); sonido = !sonido; $("btn-sonido").textContent = "Sonido: " + (sonido ? "sí" : "no"); tono(520, 0.08); };
+
+// ---------- Controles ----------
+const sAng = $("ang"), sPot = $("pot");
+const valores = () => ({ ang: +sAng.value, pot: +sPot.value });
+function mostrarValores() { $("v-ang").textContent = sAng.value; $("v-pot").textContent = sPot.value; }
+sAng.oninput = sPot.oninput = mostrarValores;
+document.querySelectorAll("button.mini[data-k]").forEach((b) => {  // mantener apretado repite el ajuste
+  let t1 = null, t2 = null;
+  const paso = () => { const s = b.dataset.k === "ang" ? sAng : sPot; s.value = +s.value + +b.dataset.d; mostrarValores(); };
+  const parar = () => { clearTimeout(t1); clearInterval(t2); };
+  b.addEventListener("pointerdown", (e) => { e.preventDefault(); paso(); t1 = setTimeout(() => (t2 = setInterval(paso, 60)), 350); });
+  ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => b.addEventListener(ev, parar));
+});
+// Movimiento: cada orden mueve un paso; mantener apretado repite. El servidor decide hasta dónde se puede ir.
+const puedoMover = () => conectado && E && yo && E.fase === "jugando" && E.turno === yo && !anim && !esperando && E.comb > 0 && E.conectados[1] && E.conectados[2];
+let ultMov = 0;
+function mover(d) {
+  const ahora = performance.now();
+  if (!puedoMover() || ahora - ultMov < 40) return;
+  ultMov = ahora; despertar();
+  socket.emit("mover", { dir: d });
+  tono(90, 0.05, "sawtooth", 0, 0.05);
+}
+[["izq", -1], ["der", 1]].forEach(([id, d]) => {
+  let rep = null;
+  const parar = () => clearInterval(rep);
+  $(id).addEventListener("pointerdown", (e) => { e.preventDefault(); mover(d); rep = setInterval(() => mover(d), 60); });
+  ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => $(id).addEventListener(ev, parar));
+});
+function disparar() {
+  if ($("fuego").disabled) return;
+  despertar(); esperando = true; ui();
+  socket.emit("disparar", valores());
+}
+$("fuego").onclick = disparar;
+document.addEventListener("keydown", (e) => {
+  const k = e.key, m = e.shiftKey ? 5 : 1;
+  if (k === "ArrowLeft") sAng.value = +sAng.value - m;
+  else if (k === "ArrowRight") sAng.value = +sAng.value + m;
+  else if (k === "ArrowDown") sPot.value = +sPot.value - m;
+  else if (k === "ArrowUp") sPot.value = +sPot.value + m;
+  else if (k === "a" || k === "A") { mover(-1); e.preventDefault(); return; }
+  else if (k === "d" || k === "D") { mover(1); e.preventDefault(); return; }
+  else if (k === " " || k === "Enter") { if (document.activeElement.tagName !== "BUTTON") disparar(); }
+  else return;
+  e.preventDefault(); mostrarValores();
+});
+$("btn-nueva").onclick = () => socket.emit("nueva");
+$("btn-reiniciar").onclick = () => socket.emit("reiniciar");
+$("btn-salir").onclick = () => {
+  socket.emit("salir"); socket.disconnect();
+  try { localStorage.removeItem("tanques_token"); } catch (e) {}
+  yo = 0; conectado = false; $("estado").textContent = "Saliste de la partida. Recargá la página para volver a entrar.";
+  $("fuego").disabled = true;
+};
+
+// ---------- Mensajes del servidor ----------
+socket.on("connect", () => { conectado = true; ui(); });
+socket.on("disconnect", () => { conectado = false; ui(); });
+socket.on("rol", (d) => { yo = d.asiento; ui(); });
+socket.on("aviso", () => { esperando = false; ui(); });
+socket.on("pos", (d) => {  // los tanques se mueven: solo cambian posiciones y combustible
+  if (!E) return;
+  [1, 2].forEach((k) => { E.tanques[k].x = d.tanques[k].x; E.tanques[k].y = d.tanques[k].y; });
+  E.comb = d.comb; ui();
+});
+socket.on("estado", (e) => aplicar(e));
+socket.on("disparo", (d) => {
+  esperando = false;
+  if (E) E.ultimo[d.quien] = { ang: d.ang, pot: d.pot };  // se ve la orientación del cañón que disparó
+  anim = { ...d, t0: performance.now(), traza: [] };
+  pendiente = d.estado;
+  sFuego(); ui();
+});
+function aplicar(e) {
+  if (anim) { pendiente = e; return; }
+  const nuevoTerreno = !E || e.terreno !== E.terreno;
+  E = e;
+  if (nuevoTerreno) pintarTerreno();
+  if (primera && yo && E.ultimo[yo]) { sAng.value = E.ultimo[yo].ang; sPot.value = E.ultimo[yo].pot; mostrarValores(); primera = false; }
+  if (E.fase === "fin") {
+    if (E.ganador === 0) tono(200, 0.5, "sawtooth");
+    else if (E.ganador === yo) [440, 554, 659, 880].forEach((f, i) => tono(f, i === 3 ? 0.5 : 0.12, "square", i * 0.13));
+    else if (yo) [300, 240, 190].forEach((f, i) => tono(f, 0.3, "sawtooth", i * 0.2));
+  }
+  ui();
+}
+const nombre = (k) => (k === 1 ? "azul" : "rojo");
+function ui() {
+  const t = $("titulo");
+  t.textContent = yo ? `Sos el tanque ${nombre(yo)}` : "Mirando la partida";
+  t.style.color = yo === 1 ? C1 : yo === 2 ? C2 : "#e8edf5";
+  document.documentElement.style.setProperty("--color", yo === 1 ? C1 : yo === 2 ? C2 : "#3ddc97");
+  let msg = "", puedo = false;
+  if (!conectado) msg = "Reconectando…";
+  else if (!E) msg = "Cargando partida…";
+  else if (E.fase === "espera") msg = "Esperando al otro jugador… pasale el link de esta página";
+  else if (E.fase === "fin") msg = E.ganador === 0 ? "¡Empate!" : !yo ? `Ganó el tanque ${nombre(E.ganador)}` : E.ganador === yo ? "¡Ganaste!" : "Perdiste";
+  else if (!E.conectados[1] || !E.conectados[2]) msg = "Un jugador se desconectó. Esperando que vuelva…";
+  else if (anim) msg = "¡Disparo en el aire!";
+  else if (E.turno === yo) { msg = esperando ? "…" : "¡Tu turno! Movete, ajustá ángulo y potencia"; puedo = !esperando; }
+  else msg = yo ? "Turno del rival…" : `Turno del tanque ${nombre(E.turno)}`;
+  $("estado").textContent = msg;
+  $("fuego").disabled = !puedo;
+  const mov = puedoMover();
+  $("izq").disabled = $("der").disabled = !mov;
+  $("comb").style.width = E ? (100 * E.comb / E.comb_max) + "%" : "100%";
+  $("btn-nueva").hidden = !(E && yo && E.fase === "fin");
+  $("btn-reiniciar").hidden = !(E && yo && E.fase !== "fin" && !E.conectados[3 - yo]);
+}
+
+// ---------- Dibujo ----------
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+function texto(t, x, y, size, color, alpha = 1) {
+  ctx.globalAlpha = alpha; ctx.font = `700 ${size}px Bahnschrift, "Segoe UI", system-ui, sans-serif`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.lineWidth = 3; ctx.strokeStyle = "rgba(10,5,25,.8)"; ctx.lineJoin = "round"; ctx.strokeText(t, x, y);
+  ctx.fillStyle = color; ctx.fillText(t, x, y); ctx.globalAlpha = 1;
+}
+function tanque(k, ahora) {
+  const t = E.tanques[k]; if (!t) return;
+  const col = k === 1 ? C1 : C2, oscuro = k === 1 ? "#1b6fa8" : "#a83a3a", vivo = t.hp > 0;
+  const x = t.x, gy = H - t.y, sl = Math.atan2(alt(x + 9) - alt(x - 9), 18);
+  ctx.save(); ctx.translate(x, gy); ctx.rotate(-sl);
+  ctx.fillStyle = "#1a1a1f"; rr(-14, -6, 28, 7, 3); ctx.fill();                       // orugas
+  ctx.fillStyle = vivo ? col : "#555"; rr(-11, -12, 22, 8, 3); ctx.fill();            // casco
+  ctx.fillStyle = vivo ? oscuro : "#3a3a3a"; ctx.beginPath(); ctx.arc(0, -12, 6, Math.PI, 0); ctx.fill();   // torreta
+  ctx.restore();
+  const d = k === 1 ? 1 : -1, ang = (k === yo ? +sAng.value : (E.ultimo[k] || { ang: 45 }).ang) * Math.PI / 180;
+  const cx = x - 12 * Math.sin(sl), cy = gy - 12 * Math.cos(sl);
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate(-Math.atan2(Math.sin(ang), d * Math.cos(ang)));
+  ctx.fillStyle = vivo ? "#222" : "#333"; ctx.fillRect(0, -2, 19, 4); ctx.restore();   // cañón
+  const bx = x - 20, by = gy - 36;                                                      // barra de vida
+  ctx.fillStyle = "rgba(0,0,0,.6)"; rr(bx, by, 40, 6, 3); ctx.fill();
+  if (t.hp > 0) { ctx.fillStyle = t.hp > 50 ? "#4be37a" : t.hp > 25 ? "#ffd23f" : "#ff4d4d"; rr(bx + 1, by + 1, 38 * t.hp / 100, 4, 2); ctx.fill(); }
+  if (E.fase === "jugando" && E.turno === k) {                                          // flechita del turno
+    const s = Math.sin(ahora / 180) * 2;
+    ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.moveTo(x - 6, by - 11 + s); ctx.lineTo(x + 6, by - 11 + s); ctx.lineTo(x, by - 3 + s); ctx.fill();
+  }
+}
+function viento() {
+  const v = E.viento, x = W / 2, y = 26;
+  texto("VIENTO", x, y - 14, 12, "#ffe9c9");
+  if (!v) { texto("sin viento", x, y + 4, 14, "#fff"); return; }
+  const L = Math.abs(v) * 7, d = Math.sign(v);
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 3; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(x - d * L / 2, y + 4); ctx.lineTo(x + d * L / 2, y + 4); ctx.stroke();
+  ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.moveTo(x + d * (L / 2 + 8), y + 4); ctx.lineTo(x + d * L / 2, y - 3); ctx.lineTo(x + d * L / 2, y + 11); ctx.fill();
+  texto(Math.abs(v), x + d * (L / 2 + 22), y + 4, 14, "#ffe9c9");
+}
+function explosion(x, y) {
+  sacudida = 0.35;
+  for (let i = 0; i < 18; i++) {
+    const a = Math.random() * 6.28, s = 40 + Math.random() * 110;
+    efectos.push({ x, y: H - y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 30, vida: 0.5 + Math.random() * 0.4, tipo: "p", c: ["#ffd23f", "#ff8a1f", "#ff4d1f", "#6b3a1d"][i % 4] });
+  }
+  efectos.push({ x, y: H - y, vida: 0.45, tipo: "o" });
+  sBoom();
+}
+function dibujar(ahora) {
+  requestAnimationFrame(dibujar);
+  const dt = Math.min(0.05, (ahora - ultimaT) / 1000); ultimaT = ahora;
+  const sx = sacudida > 0 ? (Math.random() - 0.5) * 8 : 0, sy = sacudida > 0 ? (Math.random() - 0.5) * 8 : 0;
+  sacudida = Math.max(0, sacudida - dt);
+  ctx.setTransform(1, 0, 0, 1, sx, sy);
+  ctx.drawImage(cielo, 0, 0);
+  if (!E) { ctx.setTransform(ESC, 0, 0, ESC, 0, 0); texto("Conectando…", W / 2, H / 2, 28, "#fff"); return; }
+  ctx.drawImage(suelo, 0, 0);
+  ctx.setTransform(ESC, 0, 0, ESC, sx, sy);
+  tanque(1, ahora); tanque(2, ahora);
+
+  if (anim) {  // proyectil: se anima en tiempo real con los puntos que mandó el servidor
+    const p = anim.puntos, i = (ahora - anim.t0) / 1000 / (4 / 120);
+    if (i >= p.length - 1) {
+      const a = anim; anim = null;
+      if (a.impacto) {
+        explosion(a.impacto[0], a.impacto[1]);
+        [1, 2].forEach((k) => { if (a.dano[k]) { flotantes.push({ t: "-" + a.dano[k], x: a.estado.tanques[k].x, y: H - a.estado.tanques[k].y - 44, vida: 1.3 }); } });
+        if (a.dano[1] || a.dano[2]) sGolpe();
+      }
+      aplicar(pendiente || E); pendiente = null;
+    } else {
+      const j = Math.floor(i), f = i - j, x = p[j][0] + (p[j + 1][0] - p[j][0]) * f, y = p[j][1] + (p[j + 1][1] - p[j][1]) * f;
+      anim.traza.push([x, y]); if (anim.traza.length > 7) anim.traza.shift();
+      anim.traza.forEach(([tx, ty], n) => { ctx.globalAlpha = (n + 1) / 12; ctx.fillStyle = "#ffe08a"; ctx.beginPath(); ctx.arc(tx, H - ty, 3, 0, 7); ctx.fill(); });
+      ctx.globalAlpha = 1; ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.arc(x, H - y, 4.5, 0, 7); ctx.fill();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = "#3a2410"; ctx.stroke();
+    }
+  }
+  efectos = efectos.filter((e) => (e.vida -= dt) > 0);
+  efectos.forEach((e) => {
+    if (e.tipo === "p") { e.x += e.vx * dt; e.y += e.vy * dt; e.vy += 260 * dt; ctx.globalAlpha = Math.min(1, e.vida * 2.5); ctx.fillStyle = e.c; ctx.beginPath(); ctx.arc(e.x, e.y, 3, 0, 7); ctx.fill(); }
+    else { const r = 8 + (0.45 - e.vida) * 90; ctx.globalAlpha = e.vida * 1.6; ctx.lineWidth = 4; ctx.strokeStyle = "#ffd23f"; ctx.beginPath(); ctx.arc(e.x, e.y, r, 0, 7); ctx.stroke(); }
+    ctx.globalAlpha = 1;
+  });
+  flotantes = flotantes.filter((f) => (f.vida -= dt) > 0);
+  flotantes.forEach((f) => { f.y -= 22 * dt; texto(f.t, f.x, f.y, 20, "#fff", Math.min(1, f.vida * 1.5)); });
+  viento();
+  if (E.fase === "fin" && !anim) {
+    ctx.fillStyle = "rgba(10,5,25,.55)"; ctx.fillRect(0, 0, W, H);
+    texto(E.ganador === 0 ? "¡Empate!" : `¡Ganó el tanque ${nombre(E.ganador)}!`, W / 2, H / 2 - 10, 44, E.ganador === 1 ? C1 : E.ganador === 2 ? C2 : "#fff");
+  }
+}
+requestAnimationFrame(dibujar);
+mostrarValores();
+ui();
+</script>
+</body>
+</html>
