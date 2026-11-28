@@ -71,7 +71,8 @@ if (!token) {
   token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
   try { localStorage.setItem("tanques_token", token); } catch (e) {}
 }
-const socket = io({ query: { token } });
+const socket = io({ query: { token }, transports: ["polling"] });
+
 
 let yo = 0, E = null, anim = null, pendiente = null, esperando = false, conectado = false, primera = true;
 let efectos = [], flotantes = [], sacudida = 0, ultimaT = performance.now();
