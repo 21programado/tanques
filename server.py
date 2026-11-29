@@ -25,6 +25,7 @@ G = 300.0                # gravedad (px/s²)
 VIENTO_MAX = 10          # el viento va de -10 a 10 y cambia en cada turno
 K_VIENTO = 6.0           # cuánto empuja cada punto de viento (px/s²)
 R_CRATER = 30            # radio del agujero que deja una explosión
+PROF_CRATER = 24         # profundidad del cráter en el centro (con forma de cuenco, de bordes suaves)
 R_DANO = 60              # distancia máxima a la que una explosión lastima
 DANO_MAX = 45            # daño de un impacto directo
 VIDA = 100
@@ -34,7 +35,7 @@ DT = 1 / 120             # paso de la simulación del disparo (s)
 CADA = 4                 # se manda un punto de la trayectoria cada 4 pasos
 COMB_MAX = 60            # cuánto puede moverse cada tanque por turno (px)
 MOV_PASO = 4             # avance por cada orden de movimiento (px)
-SUBIDA_MAX = 7           # desnivel máximo que sube en un paso (cuestas más empinadas lo frenan)
+SUBIDA_MAX = 8           # desnivel máximo que sube en un paso (cuestas más empinadas lo frenan)
 DIST_TANQUES = 36        # los tanques no pueden acercarse más que esto
 MARGEN = 15              # distancia mínima a los bordes del mapa
 
@@ -111,13 +112,13 @@ def simular(quien, ang, pot):
 
 
 def cavar(cx, cy):
-    """Aplasta el terreno donde cae la explosión: un cráter redondo."""
+    """Hunde el terreno donde cae la explosión: un cráter en forma de cuenco, con paredes que un tanque puede subir."""
     ter = juego["terreno"]
     for x in range(max(0, int(cx - R_CRATER)), min(W, int(cx + R_CRATER) + 1)):
         dx = x - cx
         if abs(dx) <= R_CRATER:
-            s = math.sqrt(R_CRATER ** 2 - dx ** 2)
-            ter[x] = int(max(20, min(ter[x], cy - s)))
+            fondo = cy - PROF_CRATER * (1 - (dx / R_CRATER) ** 2)
+            ter[x] = int(max(20, min(ter[x], fondo)))
 
 
 @app.route("/")
@@ -204,7 +205,9 @@ def mover(data):
         if nx < MARGEN or nx > W - MARGEN or abs(nx - otro["x"]) < DIST_TANQUES:
             return
         if altura(nx) - altura(t["x"]) > SUBIDA_MAX:
-            return
+            atras = t["x"] - d * MOV_PASO  # una cuesta muy empinada frena, salvo que el tanque esté atrapado en un pozo
+            if MARGEN <= atras <= W - MARGEN and altura(atras) - altura(t["x"]) <= SUBIDA_MAX:
+                return
         t["x"] = nx
         juego["comb"] = max(0, juego["comb"] - MOV_PASO)
         socketio.emit("pos", {"comb": juego["comb"],  # mensaje liviano: solo posiciones, sin reenviar el terreno
