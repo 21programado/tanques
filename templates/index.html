@@ -73,9 +73,9 @@ if (!token) {
 }
 const socket = io({ query: { token }, transports: ["polling"] });
 
-
 let yo = 0, E = null, anim = null, pendiente = null, esperando = false, conectado = false, primera = true;
 let efectos = [], flotantes = [], sacudida = 0, ultimaT = performance.now();
+let timerIdle = null, corriendo = false;  // control de cuadros: ver pedirCuadro()
 
 // ---------- Fondo: cielo y terreno se pintan aparte y solo se copian en cada cuadro ----------
 const cielo = document.createElement("canvas"); cielo.width = 1200; cielo.height = 675;
@@ -128,7 +128,7 @@ $("btn-sonido").onclick = () => { despertar(); sonido = !sonido; $("btn-sonido")
 // ---------- Controles ----------
 const sAng = $("ang"), sPot = $("pot");
 const valores = () => ({ ang: +sAng.value, pot: +sPot.value });
-function mostrarValores() { $("v-ang").textContent = sAng.value; $("v-pot").textContent = sPot.value; }
+function mostrarValores() { $("v-ang").textContent = sAng.value; $("v-pot").textContent = sPot.value; marcar(); }
 sAng.oninput = sPot.oninput = mostrarValores;
 document.querySelectorAll("button.mini[data-k]").forEach((b) => {  // mantener apretado repite el ajuste
   let t1 = null, t2 = null;
@@ -213,6 +213,7 @@ function aplicar(e) {
 }
 const nombre = (k) => (k === 1 ? "azul" : "rojo");
 function ui() {
+  marcar();  // algo cambió: hay que redibujar
   const t = $("titulo");
   t.textContent = yo ? `Sos el tanque ${nombre(yo)}` : "Mirando la partida";
   t.style.color = yo === 1 ? C1 : yo === 2 ? C2 : "#e8edf5";
@@ -283,9 +284,20 @@ function explosion(x, y) {
   efectos.push({ x, y: H - y, vida: 0.45, tipo: "o" });
   sBoom();
 }
+// Ahorro de batería: el dibujo va a 60 cuadros por segundo solo cuando hay movimiento (disparo, explosión, temblor);
+// en reposo baja a unos 8 por segundo (alcanza para la flechita del turno) y se despierta al instante si algo cambia.
+function pedirCuadro() {
+  if (timerIdle) { clearTimeout(timerIdle); timerIdle = null; }
+  if (!corriendo) { corriendo = true; requestAnimationFrame(dibujar); }
+}
+const marcar = pedirCuadro;
 function dibujar(ahora) {
-  requestAnimationFrame(dibujar);
-  const dt = Math.min(0.05, (ahora - ultimaT) / 1000); ultimaT = ahora;
+  corriendo = false;
+  pintar(ahora, Math.min(0.05, (ahora - ultimaT) / 1000)); ultimaT = ahora;
+  if (anim || efectos.length || flotantes.length || sacudida > 0) pedirCuadro();
+  else timerIdle = setTimeout(pedirCuadro, 125);
+}
+function pintar(ahora, dt) {
   const sx = sacudida > 0 ? (Math.random() - 0.5) * 8 : 0, sy = sacudida > 0 ? (Math.random() - 0.5) * 8 : 0;
   sacudida = Math.max(0, sacudida - dt);
   ctx.setTransform(1, 0, 0, 1, sx, sy);
@@ -327,9 +339,9 @@ function dibujar(ahora) {
     texto(E.ganador === 0 ? "¡Empate!" : `¡Ganó el tanque ${nombre(E.ganador)}!`, W / 2, H / 2 - 10, 44, E.ganador === 1 ? C1 : E.ganador === 2 ? C2 : "#fff");
   }
 }
-requestAnimationFrame(dibujar);
 mostrarValores();
 ui();
+document.addEventListener("visibilitychange", pedirCuadro);  // al volver a la pestaña, se redibuja enseguida
 </script>
 </body>
 </html>
