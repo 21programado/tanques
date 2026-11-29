@@ -291,9 +291,12 @@ function pedirCuadro() {
   if (!corriendo) { corriendo = true; requestAnimationFrame(dibujar); }
 }
 const marcar = pedirCuadro;
-function dibujar(ahora) {
+function dibujar() {
   corriendo = false;
-  pintar(ahora, Math.min(0.05, (ahora - ultimaT) / 1000)); ultimaT = ahora;
+  const ahora = performance.now();  // mismo reloj que usa el disparo para marcar su inicio
+  try { pintar(ahora, Math.min(0.05, Math.max(0, (ahora - ultimaT) / 1000))); }
+  catch (e) { console.error(e); }   // un error de dibujo no debe cortar el ciclo: el juego se quedaría congelado
+  ultimaT = ahora;
   if (anim || efectos.length || flotantes.length || sacudida > 0) pedirCuadro();
   else timerIdle = setTimeout(pedirCuadro, 125);
 }
@@ -308,7 +311,7 @@ function pintar(ahora, dt) {
   tanque(1, ahora); tanque(2, ahora);
 
   if (anim) {  // proyectil: se anima en tiempo real con los puntos que mandó el servidor
-    const p = anim.puntos, i = (ahora - anim.t0) / 1000 / (4 / 120);
+    const p = anim.puntos, i = Math.max(0, (ahora - anim.t0) / 1000 / (4 / 120));
     if (i >= p.length - 1) {
       const a = anim; anim = null;
       if (a.impacto) {
